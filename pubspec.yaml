@@ -7,14 +7,15 @@ documentation: https://github.com/wasabeef/flutter_ua_client_hints
 issue_tracker: https://github.com/wasabeef/flutter_ua_client_hints/issues
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
-  flutter: '>=3.19.0'
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
 
 dependencies:
   flutter:
     sdk: flutter
   flutter_web_plugins:
     sdk: flutter
+  web: ^1.1.1
 
 dev_dependencies:
   flutter_test:
