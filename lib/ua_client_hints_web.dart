@@ -1,15 +1,49 @@
 // ignore_for_file: avoid_web_libraries_in_flutter, deprecated_member_use
 
 import 'dart:convert';
-import 'dart:html' as html;
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_web_plugins/flutter_web_plugins.dart';
 
-// TODO(ua_client_hints): Migrate this file to `package:web` when the package
-// can raise its Dart SDK floor to match the `web` package requirements.
+// WASM-compatible replacement for dart:html browser APIs.
+// Uses dart:js_interop instead of dart:html (which is unavailable in dart2wasm).
+
+JSObject get _window => globalContext['window'] as JSObject;
+JSObject get _document => globalContext['document'] as JSObject;
+JSObject get _navigator => _window['navigator'] as JSObject;
+
+String _getUserAgent(JSObject navigator) =>
+    (navigator['userAgent'] as JSString?)?.toDart ?? '';
+
+String _getPlatform(JSObject navigator) =>
+    (navigator['platform'] as JSString?)?.toDart ?? '';
+
+String _getDocumentTitle() =>
+    (_document['title'] as JSString?)?.toDart ?? '';
+
+String _getDocumentBaseUri() =>
+    (_document['baseURI'] as JSString?)?.toDart ?? '';
+
+String _getWindowLocationHref() {
+  final loc = _window['location'];
+  if (loc == null) return '';
+  return ((loc as JSObject)['href'] as JSString?)?.toDart ?? '';
+}
+
+Future<String> _httpGetString(String url) async {
+  final promise = globalContext.callMethod<JSPromise<JSObject>>(
+    'fetch'.toJS,
+    <JSAny?>[url.toJS],
+  );
+  final response = await promise.toDart;
+  final textPromise =
+      response.callMethod<JSPromise<JSString>>('text'.toJS, <JSAny?>[]);
+  final text = await textPromise.toDart;
+  return text.toDart;
+}
+
 class UaClientHintsWeb {
   static _PackageData? _packageData;
   static Future<_PackageData>? _packageDataLoad;
@@ -34,9 +68,10 @@ class UaClientHintsWeb {
   }
 
   Future<Map<String, dynamic>> _buildInfo() async {
-    final navigator = html.window.navigator;
-    final browserName = _parseBrowserName(navigator.userAgent);
-    final hints = await _loadHints(navigator, browserName);
+    final navigator = _navigator;
+    final userAgent = _getUserAgent(navigator);
+    final browserName = _parseBrowserName(userAgent);
+    final hints = await _loadHints(navigator, userAgent, browserName);
     final packageData = await _loadPackageData();
 
     return <String, dynamic>{
@@ -56,19 +91,17 @@ class UaClientHintsWeb {
   }
 
   Future<_HintsData> _loadHints(
-    html.Navigator navigator,
+    JSObject navigator,
+    String userAgent,
     String browserName,
   ) async {
-    final navigatorObject = navigator as JSObject;
-    final defaultPlatform = _inferPlatform(navigator);
-    final defaultVersion = _inferPlatformVersion(
-      navigator.userAgent,
-      defaultPlatform,
-    );
-    final defaultArchitecture = _inferArchitecture(navigator.userAgent);
-    final defaultMobile = _inferMobile(navigator.userAgent);
+    final defaultPlatform = _inferPlatform(navigator, userAgent);
+    final defaultVersion =
+        _inferPlatformVersion(userAgent, defaultPlatform);
+    final defaultArchitecture = _inferArchitecture(userAgent);
+    final defaultMobile = _inferMobile(userAgent);
 
-    final userAgentDataValue = navigatorObject['userAgentData'];
+    final userAgentDataValue = navigator['userAgentData'];
     if (userAgentDataValue == null) {
       return _HintsData(
         brand: browserName,
@@ -161,13 +194,16 @@ class UaClientHintsWeb {
   Future<_PackageData> _fetchPackageData() async {
     try {
       final baseUri = Uri.parse(
-        html.document.baseUri ?? html.window.location.href,
+        _getDocumentBaseUri().isNotEmpty
+            ? _getDocumentBaseUri()
+            : _getWindowLocationHref(),
       );
-      final response = await html.HttpRequest.getString(
+      final response = await _httpGetString(
         baseUri.resolve('version.json').toString(),
       );
       final values = jsonDecode(response) as Map<String, dynamic>;
-      final appName = _coerceString(values['app_name'], html.document.title);
+      final appName =
+          _coerceString(values['app_name'], _getDocumentTitle());
       final appVersion = _coerceString(values['version']);
       final packageName = _coerceString(values['package_name'], appName);
 
@@ -179,7 +215,7 @@ class UaClientHintsWeb {
         loadedFromVersionJson: true,
       );
     } catch (_) {
-      final title = html.document.title;
+      final title = _getDocumentTitle();
       final fallbackName = title.isNotEmpty ? title : 'web';
 
       return _PackageData(
@@ -288,16 +324,16 @@ bool _isPlaceholderBrand(String brand) {
   return knownPlaceholderBrands.contains(brand.trim());
 }
 
-String _inferPlatform(html.Navigator navigator) {
-  final userAgent = navigator.userAgent.toLowerCase();
-  final platform = (navigator.platform ?? '').toLowerCase();
+String _inferPlatform(JSObject navigator, String userAgent) {
+  final uaLower = userAgent.toLowerCase();
+  final platform = _getPlatform(navigator).toLowerCase();
 
-  if (userAgent.contains('iphone') ||
-      userAgent.contains('ipad') ||
-      userAgent.contains('ipod')) {
+  if (uaLower.contains('iphone') ||
+      uaLower.contains('ipad') ||
+      uaLower.contains('ipod')) {
     return 'iOS';
   }
-  if (userAgent.contains('android')) {
+  if (uaLower.contains('android')) {
     return 'Android';
   }
   if (platform.contains('mac')) {
